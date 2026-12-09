@@ -57,6 +57,8 @@ public sealed class ClipboardMonitor : IDisposable
     /// </summary>
     public bool Suspended { get; set; }
 
+    private bool _resumeBaseline;
+
     public void Dispose()
     {
         _cts.Cancel();
@@ -76,7 +78,16 @@ public sealed class ClipboardMonitor : IDisposable
 
                 if (Suspended)
                 {
-                    _lastFingerprint = null;
+                    _resumeBaseline = true;
+                    continue;
+                }
+
+                // Back from suspension: what's on the clipboard now was already handled through Monolith, so it
+                // becomes the baseline rather than a change to send.
+                if (_resumeBaseline)
+                {
+                    _resumeBaseline = false;
+                    _lastFingerprint = await BuildFingerprintAsync(cancellationToken);
                     continue;
                 }
 
@@ -194,6 +205,12 @@ public sealed class ClipboardMonitor : IDisposable
 
     private void RaiseThrottled()
     {
+        // A poll already under way when Monolith took over must not report on top of it.
+        if (Suspended)
+        {
+            return;
+        }
+
         lock (_gate)
         {
             var now = DateTimeOffset.UtcNow;
