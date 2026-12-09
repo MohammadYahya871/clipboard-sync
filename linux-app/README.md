@@ -57,6 +57,17 @@ cd linux-app/src/ClipboardSync.Linux
 dotnet publish -c Release -r linux-x64 --self-contained false -o ../../dist
 ```
 
+## With Monolith's clipboard
+
+When Monolith Desk's clipboard is running (it owns `dev.mohammad.Clipboard` on the session bus), the app registers
+with it and uses it instead of `xclip`: copies arrive the moment they happen (no polling), and items from the phone
+go on the clipboard at once, marked as from the phone in Monolith's history. The log says `Using Monolith clipboard`.
+If Monolith goes away, the app falls back to `xclip` by itself and logs `Monolith clipboard gone; using xclip fallback`.
+
+`scripts/check_monolith_interface.py` checks this app's copy of the interface
+(`src/ClipboardSync.Linux/Clipboard/monolith-clipboard.xml`) against Monolith's when Monolith is checked out next to
+this repo.
+
 ## Logs
 
 `~/.local/share/ClipboardSync/logs/clipboard-sync-linux.log`
