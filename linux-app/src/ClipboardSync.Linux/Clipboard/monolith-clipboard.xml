@@ -1,0 +1,32 @@
+<!-- Copy of Monolith's clipboard D-Bus interface (monolith/extension/clipboard/interface.xml, the canonical one),
+     used by MonolithClipboardBridge.cs. scripts/check_monolith_interface.py checks the two agree. -->
+<node>
+  <interface name="dev.mohammad.Clipboard">
+    <method name="Register"/>
+    <method name="SetContent">
+      <arg type="a{say}" name="formats" direction="in"/>
+      <arg type="s" name="origin" direction="in"/>
+      <arg type="s" name="id" direction="out"/>
+    </method>
+    <method name="Record">
+      <arg type="a{say}" name="formats" direction="in"/>
+      <arg type="s" name="origin" direction="in"/>
+      <arg type="s" name="id" direction="out"/>
+    </method>
+    <method name="GetEntry">
+      <arg type="s" name="id" direction="in"/>
+      <arg type="a{say}" name="formats" direction="out"/>
+    </method>
+    <method name="CancelCollect"/>
+    <signal name="Copied">
+      <arg type="s" name="id"/>
+      <arg type="s" name="origin"/>
+      <arg type="b" name="recorded"/>
+    </signal>
+    <signal name="SendRequested"><arg type="s" name="id"/></signal>
+    <signal name="CollectChanged">
+      <arg type="b" name="active"/>
+      <arg type="u" name="count"/>
+    </signal>
+  </interface>
+</node>
