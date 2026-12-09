@@ -51,6 +51,12 @@ public sealed class ClipboardMonitor : IDisposable
     /// <summary>Ignore clipboard changes until the given time (e.g. after applying a remote image).</summary>
     public void PauseUntil(DateTimeOffset untilUtc) => _pausedUntil = untilUtc;
 
+    /// <summary>
+    /// Stops polling altogether while Monolith's clipboard tells us about copies (no xclip calls at all).
+    /// Separate from <see cref="PauseUntil"/>, which image applies shorten again.
+    /// </summary>
+    public bool Suspended { get; set; }
+
     public void Dispose()
     {
         _cts.Cancel();
@@ -67,6 +73,12 @@ public sealed class ClipboardMonitor : IDisposable
             {
                 // Slow poll: frequent wl-paste/xclip was flickering the dock.
                 await Task.Delay(2000, cancellationToken);
+
+                if (Suspended)
+                {
+                    _lastFingerprint = null;
+                    continue;
+                }
 
                 if (DateTimeOffset.UtcNow < _pausedUntil)
                 {

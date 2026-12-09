@@ -45,6 +45,7 @@ public sealed class SyncCoordinator : IAsyncDisposable
     private int _lastRemoteImageByteCount;
     private int _remoteImageGeneration;
     private CancellationTokenSource? _maintainImageCts;
+    private MonolithClipboardBridge? _monolith;
     private readonly SemaphoreSlim _clipboardApplyGate = new(1, 1);
     private byte[]? _lastGoodImageBytes;
     private DateTimeOffset _lastPngAsTextHealAt = DateTimeOffset.MinValue;
@@ -239,6 +240,7 @@ public sealed class SyncCoordinator : IAsyncDisposable
             log: message => _logStore.Info(message),
             tryHealAsync: TryHealClipboardHistoryImageAsync);
         _clipboardMonitor.ClipboardUpdated += OnClipboardUpdated;
+        await StartMonolithBridgeAsync();
         _connectionLabel = "Listening";
         RefreshSavedDevices();
         ApplyStartupRegistration();
@@ -379,12 +381,101 @@ public sealed class SyncCoordinator : IAsyncDisposable
         _clipboardMonitor?.Dispose();
         try { _maintainImageCts?.Cancel(); } catch { /* ignored */ }
         try { _maintainImageCts?.Dispose(); } catch { /* ignored */ }
+        if (_monolith is not null)
+        {
+            await _monolith.DisposeAsync();
+        }
+
         _cts.Cancel();
         await _lanDiscoveryResponder.DisposeAsync();
         await _lanServer.DisposeAsync();
         _cts.Dispose();
         _clipboardApplyGate.Dispose();
     }
+
+    // Monolith's clipboard (GNOME shell part) tells us about copies the moment they happen and sets phone items
+    // instantly; while it's on the bus, the xclip poller and its image repairs stay off.
+    private async Task StartMonolithBridgeAsync()
+    {
+        var bridge = new MonolithClipboardBridge(message => _logStore.Info(message));
+        bridge.ActiveChanged += (_, active) =>
+        {
+            if (_clipboardMonitor is not null)
+            {
+                _clipboardMonitor.Suspended = active;
+            }
+
+            if (active)
+            {
+                try { _maintainImageCts?.Cancel(); } catch { /* ignored */ }
+            }
+
+            _logStore.Info(active ? "Using Monolith clipboard" : "Monolith clipboard gone; using xclip fallback");
+            OnStateChanged();
+        };
+        bridge.Copied += OnMonolithCopiedAsync;
+        bridge.SendRequested += OnMonolithSendRequestedAsync;
+        try
+        {
+            await bridge.StartAsync(_cts.Token);
+            _monolith = bridge;
+            _clipboardWriter.Monolith = bridge;
+        }
+        catch (Exception exception)
+        {
+            _logStore.Warn($"Monolith clipboard unavailable ({exception.Message}); using xclip");
+            await bridge.DisposeAsync();
+        }
+    }
+
+    private async Task OnMonolithCopiedAsync(string id, string origin, bool recorded)
+    {
+        if (origin != "local")
+        {
+            return;
+        }
+
+        try
+        {
+            if (!CanMirrorClipboardChange())
+            {
+                _logStore.Info($"Clipboard update ignored in {SyncMode} mode");
+                return;
+            }
+
+            var normalized = await NormalizedFromMonolithAsync(id);
+            if (normalized is null)
+            {
+                _logStore.Info("Monolith copy ignored: no supported payload");
+                return;
+            }
+
+            await QueueLocalItemAsync(normalized, "monolith", force: false);
+        }
+        catch (Exception exception)
+        {
+            _logStore.Error("Handling a Monolith copy failed", exception);
+        }
+    }
+
+    private async Task OnMonolithSendRequestedAsync(string id)
+    {
+        try
+        {
+            var normalized = await NormalizedFromMonolithAsync(id);
+            if (normalized is not null)
+            {
+                await QueueLocalItemAsync(normalized, "monolith-send", force: true);
+            }
+        }
+        catch (Exception exception)
+        {
+            _logStore.Error("Sending a Monolith clipboard entry failed", exception);
+        }
+    }
+
+    private async Task<NormalizedClipboardItem?> NormalizedFromMonolithAsync(string id) =>
+        _monolith is null ? null : _clipboardExtractor.FromFormats(await _monolith.GetEntryAsync(id));
 
     private void OnClipboardUpdated(object? sender, EventArgs args)
     {
@@ -990,24 +1081,11 @@ public sealed class SyncCoordinator : IAsyncDisposable
             _lastRemoteImageByteCount = imageBytes.Length;
             _lastGoodImageBytes = imageBytes;
             _clipboardMonitor?.PauseUntil(DateTimeOffset.UtcNow.AddSeconds(25));
-            var waylandTypes = string.Join(", ", await WaylandClipboard.ListWaylandTypesAsync());
-            _logStore.Info($"Clipboard MIME after image apply: {waylandTypes}");
-            if (!await WaylandClipboard.ClipboardHasRealImageAsync())
+            // Monolith sets a real image/png offer itself; the xclip checks and repair loop are for the fallback.
+            if (_monolith is not { IsActive: true })
             {
-                _logStore.Warn("Wayland clipboard is not a real image/png after apply; retrying SetPng");
-                try
-                {
-                    await WaylandClipboard.SetPngAsync(imageBytes);
-                    waylandTypes = string.Join(", ", await WaylandClipboard.ListWaylandTypesAsync());
-                    _logStore.Info($"Clipboard MIME after image retry: {waylandTypes}");
-                }
-                catch (Exception exception)
-                {
-                    _logStore.Error("Image clipboard retry failed", exception);
-                }
+                await RepairImageClipboardAsync(imageBytes);
             }
-
-            StartMaintainRemoteImage(imageBytes);
         }
 
         _loopGuard.RememberExchanged(ExchangeKeys(clipboardEvent));
@@ -1084,6 +1162,28 @@ public sealed class SyncCoordinator : IAsyncDisposable
         {
             _clipboardApplyGate.Release();
         }
+    }
+
+    private async Task RepairImageClipboardAsync(byte[] imageBytes)
+    {
+        var waylandTypes = string.Join(", ", await WaylandClipboard.ListWaylandTypesAsync());
+        _logStore.Info($"Clipboard MIME after image apply: {waylandTypes}");
+        if (!await WaylandClipboard.ClipboardHasRealImageAsync())
+        {
+            _logStore.Warn("Wayland clipboard is not a real image/png after apply; retrying SetPng");
+            try
+            {
+                await WaylandClipboard.SetPngAsync(imageBytes);
+                waylandTypes = string.Join(", ", await WaylandClipboard.ListWaylandTypesAsync());
+                _logStore.Info($"Clipboard MIME after image retry: {waylandTypes}");
+            }
+            catch (Exception exception)
+            {
+                _logStore.Error("Image clipboard retry failed", exception);
+            }
+        }
+
+        StartMaintainRemoteImage(imageBytes);
     }
 
     private void StartMaintainRemoteImage(byte[] imageBytes)
