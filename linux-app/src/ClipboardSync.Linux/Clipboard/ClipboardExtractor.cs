@@ -40,38 +40,64 @@ public sealed class ClipboardExtractor
         if (hasText || types.Length == 0)
         {
             var text = await WaylandClipboard.GetTextAsync(readTextBesideImageMime: pngUnreadable);
-            if (!string.IsNullOrWhiteSpace(text) &&
-                !WaylandClipboard.LooksLikePngAsText(text) &&
-                !WaylandClipboard.LooksLikeBinaryText(text) &&
-                !LooksLikeLocalFileUri(text))
-            {
-                text = text.Replace("\r\n", "\n");
-                var hash = CryptoUtils.Sha256Hex(text);
-                var type = Uri.TryCreate(text.Trim(), UriKind.Absolute, out var uri) &&
-                           (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
-                    ? ContentType.URL
-                    : ContentType.TEXT;
+            return BuildTextItem(text);
+        }
 
-                return new NormalizedClipboardItem(
-                    Event: new ClipboardEvent(
-                        EventId: CryptoUtils.UuidV7(),
-                        SourceDeviceId: _deviceId,
-                        OriginatedAtUtc: DateTimeOffset.UtcNow.ToString("O"),
-                        ContentType: type,
-                        MimeType: "text/plain",
-                        PayloadSizeBytes: Encoding.UTF8.GetByteCount(text),
-                        ContentHashSha256: hash,
-                        DedupeKey: $"{_deviceId}:{hash}",
-                        TransferState: TransferState.QUEUED,
-                        TextPayload: text
-                    ),
-                    ImageBytes: null,
-                    PreviewText: text.Length <= 120 ? text : text[..120]
-                );
+        return null;
+    }
+
+    /// <summary>The item for a copy Monolith's clipboard handed over (mime → bytes), or null when there's nothing to send.</summary>
+    public NormalizedClipboardItem? FromFormats(IReadOnlyDictionary<string, byte[]> formats)
+    {
+        if (formats.TryGetValue("image/png", out var png) && png.Length > 0)
+        {
+            return BuildImageItem(png);
+        }
+
+        foreach (var mime in new[] { "text/plain;charset=utf-8", "text/plain", "UTF8_STRING" })
+        {
+            if (formats.TryGetValue(mime, out var bytes))
+            {
+                return BuildTextItem(Encoding.UTF8.GetString(bytes));
             }
         }
 
         return null;
+    }
+
+    private NormalizedClipboardItem? BuildTextItem(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text) ||
+            WaylandClipboard.LooksLikePngAsText(text) ||
+            WaylandClipboard.LooksLikeBinaryText(text) ||
+            LooksLikeLocalFileUri(text))
+        {
+            return null;
+        }
+
+        text = text.Replace("\r\n", "\n");
+        var hash = CryptoUtils.Sha256Hex(text);
+        var type = Uri.TryCreate(text.Trim(), UriKind.Absolute, out var uri) &&
+                   (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+            ? ContentType.URL
+            : ContentType.TEXT;
+
+        return new NormalizedClipboardItem(
+            Event: new ClipboardEvent(
+                EventId: CryptoUtils.UuidV7(),
+                SourceDeviceId: _deviceId,
+                OriginatedAtUtc: DateTimeOffset.UtcNow.ToString("O"),
+                ContentType: type,
+                MimeType: "text/plain",
+                PayloadSizeBytes: Encoding.UTF8.GetByteCount(text),
+                ContentHashSha256: hash,
+                DedupeKey: $"{_deviceId}:{hash}",
+                TransferState: TransferState.QUEUED,
+                TextPayload: text
+            ),
+            ImageBytes: null,
+            PreviewText: text.Length <= 120 ? text : text[..120]
+        );
     }
 
     private NormalizedClipboardItem BuildImageItem(byte[] bytes)

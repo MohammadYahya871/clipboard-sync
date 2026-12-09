@@ -90,8 +90,8 @@ public sealed class MonolithClipboardBridge : IAsyncDisposable
     public async Task<IReadOnlyDictionary<string, byte[]>> GetEntryAsync(string id)
     {
         var connection = RequireConnection();
-        using var buffer = CreateCall(connection, "GetEntry", "s", writer => writer.WriteString(id));
-        return await connection.CallMethodAsync(buffer, static (message, _) => ReadFormats(message), null);
+        return await connection.CallMethodAsync(StringCall(connection, Name, ObjectPath, Interface, "GetEntry", id),
+            static (message, _) => ReadFormats(message), null);
     }
 
     public Task<string> SetContentAsync(IReadOnlyDictionary<string, byte[]> formats, string origin) =>
@@ -116,20 +116,8 @@ public sealed class MonolithClipboardBridge : IAsyncDisposable
     private async Task<string> CallWithFormatsAsync(string method, IReadOnlyDictionary<string, byte[]> formats, string origin)
     {
         var connection = RequireConnection();
-        using var buffer = CreateCall(connection, method, "a{say}s", writer =>
-        {
-            var dictionary = writer.WriteDictionaryStart();
-            foreach (var (mime, bytes) in formats)
-            {
-                writer.WriteDictionaryEntryStart();
-                writer.WriteString(mime);
-                writer.WriteArray(bytes);
-            }
-
-            writer.WriteDictionaryEnd(dictionary);
-            writer.WriteString(origin);
-        });
-        return await connection.CallMethodAsync(buffer, static (message, _) => message.GetBodyReader().ReadString(), null);
+        return await connection.CallMethodAsync(FormatsCall(connection, method, formats, origin),
+            static (message, _) => message.GetBodyReader().ReadString(), null);
     }
 
     // Monolith appeared (a new unique name), went away (null), or was reloaded.
@@ -142,8 +130,7 @@ public sealed class MonolithClipboardBridge : IAsyncDisposable
             try
             {
                 var connection = RequireConnection();
-                using var buffer = CreateCall(connection, "Register", null, null);
-                await connection.CallMethodAsync(buffer);
+                await connection.CallMethodAsync(RegisterCall(connection));
                 _owner = owner;
             }
             catch (Exception exception)
@@ -161,12 +148,11 @@ public sealed class MonolithClipboardBridge : IAsyncDisposable
     private async Task<string?> GetOwnerAsync()
     {
         var connection = RequireConnection();
-        using var writer = connection.GetMessageWriter();
-        writer.WriteMethodCallHeader("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", "s");
-        writer.WriteString(Name);
         try
         {
-            return await connection.CallMethodAsync(writer.CreateMessage(),
+            return await connection.CallMethodAsync(
+                StringCall(connection, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                    "GetNameOwner", Name),
                 static (message, _) => message.GetBodyReader().ReadString(), null);
         }
         catch (DBusException)
@@ -175,11 +161,38 @@ public sealed class MonolithClipboardBridge : IAsyncDisposable
         }
     }
 
-    private static MessageBuffer CreateCall(Connection connection, string member, string? signature, Action<MessageWriter>? body)
+    // Messages are built in plain methods: a MessageWriter can't be held across an await.
+    private static MessageBuffer RegisterCall(Connection connection)
     {
         using var writer = connection.GetMessageWriter();
-        writer.WriteMethodCallHeader(Name, ObjectPath, Interface, member, signature);
-        body?.Invoke(writer);
+        writer.WriteMethodCallHeader(Name, ObjectPath, Interface, "Register");
+        return writer.CreateMessage();
+    }
+
+    private static MessageBuffer StringCall(Connection connection, string destination, string path, string iface,
+        string member, string argument)
+    {
+        using var writer = connection.GetMessageWriter();
+        writer.WriteMethodCallHeader(destination, path, iface, member, "s");
+        writer.WriteString(argument);
+        return writer.CreateMessage();
+    }
+
+    private static MessageBuffer FormatsCall(Connection connection, string method,
+        IReadOnlyDictionary<string, byte[]> formats, string origin)
+    {
+        using var writer = connection.GetMessageWriter();
+        writer.WriteMethodCallHeader(Name, ObjectPath, Interface, method, "a{say}s");
+        var dictionary = writer.WriteDictionaryStart();
+        foreach (var (mime, bytes) in formats)
+        {
+            writer.WriteDictionaryEntryStart();
+            writer.WriteString(mime);
+            writer.WriteArray(bytes);
+        }
+
+        writer.WriteDictionaryEnd(dictionary);
+        writer.WriteString(origin);
         return writer.CreateMessage();
     }
 
